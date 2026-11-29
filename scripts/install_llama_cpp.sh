@@ -35,21 +35,32 @@ write_wrapper() {
   local lib_dir
   lib_dir="$(dirname "${server_bin}")"
 
+  # Collect every directory containing shared libraries (e.g. cudart sibling dir)
+  local extra_lib_dirs
+  extra_lib_dirs="$(find "${bin_dir}" -maxdepth 3 -type f \( -name '*.so' -o -name '*.so.*' \) -exec dirname {} \; | sort -u | paste -sd ':' -)"
+
   cat > "${WRAPPER_PATH}" <<EOF
 #!/usr/bin/env bash
-export LD_LIBRARY_PATH="${lib_dir}:${bin_dir}:\${LD_LIBRARY_PATH:-}"
+export LD_LIBRARY_PATH="${lib_dir}:${extra_lib_dirs}:${bin_dir}:\${LD_LIBRARY_PATH:-}"
 exec "${server_bin}" "\$@"
 EOF
   chmod +x "${WRAPPER_PATH}"
 }
 
 verify_binary() {
-  if "${WRAPPER_PATH}" --version >/dev/null 2>&1; then
-    echo "Verified llama-server:"
-    "${WRAPPER_PATH}" --version | head -n 5
-    return 0
+  if ! "${WRAPPER_PATH}" --version >/dev/null 2>&1; then
+    return 1
   fi
-  return 1
+  local devices
+  devices="$("${WRAPPER_PATH}" --list-devices 2>&1 || true)"
+  echo "Verified llama-server:"
+  "${WRAPPER_PATH}" --version | head -n 5
+  echo "${devices}"
+  if ! echo "${devices}" | grep -qi "CUDA"; then
+    echo "ERROR: llama-server --list-devices did not report any CUDA device." >&2
+    return 1
+  fi
+  return 0
 }
 
 # Select prebuilt CUDA flavor based on driver CUDA version
