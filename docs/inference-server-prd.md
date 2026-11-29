@@ -23,8 +23,8 @@ Phase 1 proves fast, reliable inference inside a Colab GPU runtime. Public expos
 - Reproducible `llama.cpp` (`llama-server`) installation pinned to a specific git tag/commit, with CUDA enabled.
 - Fast Hugging Face GGUF download (`huggingface_hub` + `hf_transfer`) with pinned repo, filename, and revision.
 - Background `llama-server` process management with structured logging, `/health` readiness polling, and crash/OOM diagnostics.
-- Speed-oriented default serving configuration (full GPU layer offload, Flash Attention where supported, Jinja chat templates, single-slot context allocation).
-- Automated in-notebook verification and baseline benchmark (non-streamed + streamed SSE chat completions, TTFT, prefill tok/s, decode tok/s, VRAM usage).
+- Speed-oriented default serving configuration (full GPU layer offload, **>= 128K context window (`-c 131072`)** with KV cache quantization, Flash Attention, **prompt/KV token caching**, Jinja chat templates, single-slot context allocation).
+- Automated in-notebook verification and baseline benchmark (non-streamed + streamed SSE chat completions, **prompt cache hit verification**, TTFT, prefill tok/s, decode tok/s, VRAM usage).
 
 ### Out of Scope (Deferred)
 - Cloudflare Tunnel or any public/remote network exposure.
@@ -62,7 +62,9 @@ colab_inference/
    - `HF_FILENAME` (exact `.gguf` file, e.g., `*-Q4_K_M.gguf`)
    - `HF_REVISION` (default `"main"`, pinnable to a commit SHA)
    - `MODEL_ALIAS` (clean model ID exposed via `/v1/models`)
-   - `CTX_SIZE` (default `8192`)
+   - `CTX_SIZE` (default `131072` — 128K tokens)
+   - `KV_CACHE_TYPE` (default `q8_0`, or `q4_0` on 16 GB T4 for 8–9B models at 128K)
+   - `CACHE_RAM_MIB` (default `8192` MiB host RAM for prompt/token caching)
    - `CACHE_DIR` (default `/content/models`; optional Google Drive cache path)
 3. Run **Bootstrap**: clones/updates the repo, runs `check_gpu.py`, installs `llama-server` (CUDA), and downloads the GGUF model.
 4. Run **Start Server**: launches `llama-server` in the background on `127.0.0.1:8080`, polls `GET /health` until ready, and verifies CUDA layer offload.
@@ -97,11 +99,21 @@ colab_inference/
     ```
 - Verify `llama-server --version` succeeds and links against CUDA libraries before proceeding.
 
-### 5.3 Model Download & VRAM Preflight (`download_model.py`)
+### 5.3 Model Catalog, Download & VRAM Preflight (`download_model.py`)
 - Use `huggingface_hub.hf_hub_download` with `HF_HUB_ENABLE_HF_TRANSFER=1` (`hf_transfer` package) for high-throughput downloads.
 - Support gated Hugging Face repos via `HF_TOKEN` read from Colab Secrets (`google.colab.userdata`) or environment variables; never print or echo tokens.
-- Default quantization recommendation: `Q4_K_M` (best speed/quality tradeoff for interactive inference).
-- **Pre-flight VRAM guard**: Compare the GGUF file size plus a conservative KV-cache/runtime overhead estimate against `memory.free` from `check_gpu.py`. Emit a clear warning or abort with an actionable message if the model will clearly OOM on the attached GPU.
+- Default quantization recommendation: `Q4_K_M` (or Unsloth `UD-Q4_K_XL`), paired with KV cache quantization (`q8_0` / `q4_0`) so 128K context fits cleanly on Colab GPUs.
+
+**Recommended 6–10B Hugging Face GGUF Models (>= 128K Context):**
+
+| Model | Params | Native Context | HF Repo (`Q4_K_M` / Dynamic) | Weights (~GB) | Colab Hardware Fit at 128K (`-c 131072`) |
+|---|---|---|---|---|---|
+| **Qwen3.5-9B** *(Recommended Default)* | 9B | 256K | `bartowski/Qwen_Qwen3.5-9B-GGUF` or `unsloth/Qwen3.5-9B-GGUF` | ~5.6–5.8 GB | **T4 (16 GB)** w/ `q8_0`/`q4_0` KV; **L4 (24 GB)** & **A100** w/ `q8_0` KV |
+| **Ministral-3-8B-Instruct-2512** | ~8.4B | 256K | `bartowski/mistralai_Ministral-3-8B-Instruct-2512-GGUF` | ~5.2 GB | **T4 (16 GB)** w/ `q4_0` KV; **L4 (24 GB)** & **A100** w/ `q8_0` KV |
+| **Qwen2.5-7B-Instruct** | 7.6B | 32K (128K YaRN) | `bartowski/Qwen2.5-7B-Instruct-GGUF` | ~4.7 GB | **T4 (16 GB)** w/ `q8_0` KV (~4.0 GB KV, only 4 KV heads); **L4/A100** easily |
+| **Meta-Llama-3.1-8B-Instruct** | 8B | 128K | `bartowski/Meta-Llama-3.1-8B-Instruct-GGUF` | ~4.9 GB | **T4 (16 GB)** w/ `q4_0` KV (~4.8 GB KV); **L4 (24 GB)** & **A100** w/ `q8_0` KV (~9.1 GB KV) |
+
+- **Pre-flight VRAM guard**: Compare the GGUF file size plus an architecture-aware KV-cache estimate (accounting for `CTX_SIZE` and `KV_CACHE_TYPE`) and CUDA compute buffer overhead against `memory.free` from `check_gpu.py`. Emit a clear warning or abort with actionable remediation (e.g., switch `KV_CACHE_TYPE` from `q8_0` to `q4_0`, or select a smaller quant) if the model + 128K KV cache will OOM.
 - **Caching**: Store downloaded models in `/content/models` (fast local SSD). If an optional Google Drive cache directory is configured, copy/sync from Drive to local SSD before loading to avoid Drive FUSE read bottlenecks.
 
 ### 5.4 Serving Configuration (`start_server.py`)
@@ -114,10 +126,14 @@ Launch `llama-server` as a detached background process (`subprocess.Popen`) with
 | `--host` | `127.0.0.1` | Localhost-only binding for MVP security |
 | `--port` | `8080` | Standard local port (configurable) |
 | `--n-gpu-layers` (`-ngl`) | `999` | Offload all layers to GPU by default (configurable) |
-| `--ctx-size` (`-c`) | `8192` | Balanced context window vs. KV cache VRAM (configurable) |
-| `--parallel` (`-np`) | `1` | Dedicate full context window to one interactive client |
-| `--flash-attn` (`-fa`) | `on` (auto-fallback if unsupported) | Faster attention + lower KV VRAM |
-| `--batch-size` (`-b`) | `2048` | Higher prompt-processing (prefill) throughput |
+| `--ctx-size` (`-c`) | `131072` | Minimum 128K context window (configurable up to 256K on L4/A100) |
+| `--parallel` (`-np`) | `1` | Dedicate full 128K context window to one interactive client |
+| `--flash-attn` (`-fa`) | `on` | Required for fast long-context attention and quantized KV cache |
+| `--cache-type-k` / `--cache-type-v` (`-ctk` / `-ctv`) | `q8_0` (or `q4_0` on T4 16 GB) | Cuts 128K KV cache VRAM by ~2x (`q8_0`) or ~3.5x (`q4_0`) vs FP16 |
+| `--cache-prompt` | enabled | Reuse KV prefix states across multi-turn/agentic requests |
+| `--cache-reuse` | `256` | Minimum token chunk threshold for KV prefix shifting/reuse |
+| `--cache-ram` | `8192` | Host RAM (MiB) allocated for prompt/KV state caching (tunable to VM RAM) |
+| `--batch-size` (`-b`) | `2048` | Higher prompt-processing (prefill) throughput for long contexts |
 | `--ubatch-size` (`-ub`) | `512` | Micro-batch size for CUDA compute efficiency |
 | `--jinja` | enabled | Native GGUF Jinja chat templates (required for modern models and Phase 2 tool calling) |
 
@@ -135,13 +151,15 @@ The server must expose and pass automated checks for:
 2. `GET /v1/models` -> HTTP `200`, response `data` contains the configured `MODEL_ALIAS`.
 3. `POST /v1/chat/completions` (`"stream": false`) -> HTTP `200`, valid OpenAI response schema, non-empty `choices[0].message.content`, non-zero token usage.
 4. `POST /v1/chat/completions` (`"stream": true`) -> HTTP `200`, `text/event-stream`, multiple incremental `data:` delta chunks terminating cleanly with `data: [DONE]`.
+5. **Prompt/Token Cache Hit Check:** Send two sequential requests sharing a long (~1,500+ token) system prompt prefix; verify that Request 2 reports cached prompt token reuse (`timings.cache_n > 0` / reduced `prompt_n`) and lower TTFT than Request 1.
 
 **Baseline Benchmark & Session Summary:**
 After a warm-up request, run a fixed-prompt generation check (e.g., `max_tokens=128`, `temperature=0`) and print a summary table containing:
 - GPU name, compute capability, VRAM used / total (MiB)
 - `llama.cpp` pinned ref/version
-- Model repo, GGUF filename, file size (GB), context size (`-c`), GPU layers offloaded
+- Model repo, GGUF filename, file size (GB), context size (`-c`), KV cache type (`-ctk`/`-ctv`), GPU layers offloaded
 - Model load time (seconds)
+- Prompt cache verification (`cache_n` reused tokens, cold vs. warm TTFT ms)
 - Time to First Token (TTFT, ms)
 - Prompt evaluation speed (prefill tok/s) and generation speed (decode tok/s)
 - Local base URL (`http://127.0.0.1:8080/v1`) and `MODEL_ALIAS`
@@ -170,8 +188,8 @@ After a warm-up request, run a fixed-prompt generation check (e.g., `max_tokens=
 
 ## 8. Open Decisions Before Implementation
 
-1. **Default starter model:** Choose one concrete instruct-tuned GGUF (e.g., `Qwen2.5-7B-Instruct` or `Qwen3-8B` in `Q4_K_M` — fits comfortably on T4 16 GB with 8K context and runs very fast on L4/A100).
-2. **Pinned `llama.cpp` ref:** Lock a specific known-good release tag (e.g., `bXXXX`) during implementation and validate CUDA build time on Colab.
+1. **Default starter model selection:** Confirm whether to default to `Qwen3.5-9B` (256K native, best quality/KV efficiency) or `Qwen2.5-7B-Instruct` / `Ministral-3-8B-Instruct-2512` from the Section 5.3 catalog.
+2. **Pinned `llama.cpp` ref:** Lock a specific known-good release tag (e.g., `bXXXX`) during implementation that supports Qwen3.5 / Ministral-3, `--cache-ram`, and `--cache-reuse`.
 3. **Google Drive caching:** Decide whether Drive binary/model caching is included in MVP or added as a quick follow-up.
 
 ---

@@ -1,0 +1,9 @@
+# Local planning docs
+docs/phases/
+
+# Python / OS / Env
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.DS_Store
