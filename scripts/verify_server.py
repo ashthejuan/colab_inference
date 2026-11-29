@@ -49,7 +49,8 @@ def check_sync_chat(base_root: str, model: str) -> dict[str, Any]:
         "stream": False,
     }
     t0 = time.monotonic()
-    resp = requests.post(f"{base_root}/v1/chat/completions", json=payload, timeout=120)
+    # Allow up to 300s on the first request for one-time CUDA PTX JIT compilation (e.g., on Tesla T4).
+    resp = requests.post(f"{base_root}/v1/chat/completions", json=payload, timeout=300)
     elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
     if resp.status_code != 200:
         raise RuntimeError(f"Sync chat failed: HTTP {resp.status_code} - {resp.text}")
