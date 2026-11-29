@@ -249,14 +249,16 @@ def main() -> int:
     print("Command:", " ".join(shlex.quote(c) for c in cmd))
     print(f"Log file: {LOG_FILE}")
 
-    log_fh = LOG_FILE.open("w", encoding="utf-8")
-    t0 = time.monotonic()
-    proc = subprocess.Popen(
-        cmd,
-        stdout=log_fh,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
+    with LOG_FILE.open("w", encoding="utf-8") as log_fh:
+        t0 = time.monotonic()
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+            close_fds=True,
+            start_new_session=True,
+        )
     PID_FILE.write_text(str(proc.pid), encoding="utf-8")
 
     health_url = f"http://{args.host}:{args.port}/health"
@@ -266,8 +268,6 @@ def main() -> int:
     while time.monotonic() < deadline:
         rc = proc.poll()
         if rc is not None:
-            log_fh.flush()
-            log_fh.close()
             PID_FILE.unlink(missing_ok=True)
             print(f"ERROR: llama-server exited prematurely (code {rc}). Last 50 log lines:", file=sys.stderr)
             print(tail_file(LOG_FILE, 50), file=sys.stderr)
@@ -284,8 +284,6 @@ def main() -> int:
 
     if not ready:
         stop_existing_server()
-        log_fh.flush()
-        log_fh.close()
         print(
             f"ERROR: Timed out after {args.timeout}s waiting for {health_url}. Last 50 log lines:",
             file=sys.stderr,
@@ -294,7 +292,6 @@ def main() -> int:
         return 1
 
     load_time_s = round(time.monotonic() - t0, 2)
-    log_fh.flush()
     log_text = LOG_FILE.read_text(errors="replace")
     offload = parse_gpu_offload_from_log(log_text)
     gpu_after = detect_gpu()
