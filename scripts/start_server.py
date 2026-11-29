@@ -10,6 +10,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -62,12 +63,23 @@ def stop_existing_server(pid_file: Path = PID_FILE) -> None:
     print(f"Stopped previous llama-server (PID {pid}).")
 
 
+def is_port_in_use(host: str, port: int) -> bool:
+    """Return True if host:port is already bound by another process."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((host, port))
+            return False
+        except OSError:
+            return True
+
+
 def build_server_command(
     server_bin: str,
     model_path: str,
     alias: str,
     host: str = "127.0.0.1",
-    port: int = 8080,
+    port: int = 8000,
     n_gpu_layers: int = 999,
     ctx_size: int = 131072,
     parallel: int = 1,
@@ -162,7 +174,7 @@ def main() -> int:
     )
     parser.add_argument("--alias", default=os.environ.get("MODEL_ALIAS", "qwen3.5-9b"))
     parser.add_argument("--host", default=os.environ.get("SERVER_HOST", "127.0.0.1"))
-    parser.add_argument("--port", type=int, default=int(os.environ.get("SERVER_PORT", "8080")))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("SERVER_PORT", "8000")))
     parser.add_argument("--n-gpu-layers", type=int, default=int(os.environ.get("N_GPU_LAYERS", "999")))
     parser.add_argument("--ctx-size", type=int, default=int(os.environ.get("CTX_SIZE", "131072")))
     parser.add_argument("--parallel", type=int, default=int(os.environ.get("PARALLEL_SLOTS", "1")))
@@ -205,6 +217,14 @@ def main() -> int:
 
     # Idempotent restart
     stop_existing_server()
+
+    if is_port_in_use(args.host, args.port):
+        print(
+            f"ERROR: {args.host}:{args.port} is already in use by another process "
+            "(e.g., Colab uses port 8080 internally). Choose a free port via --port or SERVER_PORT (e.g., 8000).",
+            file=sys.stderr,
+        )
+        return 1
 
     cmd = build_server_command(
         server_bin=server_bin,
@@ -277,18 +297,26 @@ def main() -> int:
     log_fh.flush()
     log_text = LOG_FILE.read_text(errors="replace")
     offload = parse_gpu_offload_from_log(log_text)
+    gpu_after = detect_gpu()
+    vram_delta_mib = gpu_after["memory_used_mib"] - gpu_info["memory_used_mib"]
+    offload["vram_delta_mib"] = vram_delta_mib
 
-    if args.n_gpu_layers > 0 and not offload["cuda_detected"]:
+    # Confirm CUDA offload via either llama-server log lines or real nvidia-smi VRAM allocation
+    # (newer llama.cpp builds omit per-layer offload lines at default verbosity=3).
+    gpu_confirmed = offload["cuda_detected"] or vram_delta_mib >= 512
+    offload["cuda_detected"] = gpu_confirmed
+
+    if args.n_gpu_layers > 0 and not gpu_confirmed:
         stop_existing_server()
         print(
-            "ERROR: llama-server started, but logs do not confirm CUDA GPU offload (silent CPU fallback blocked). "
+            f"ERROR: llama-server started, but neither logs nor nvidia-smi VRAM delta "
+            f"(+{vram_delta_mib} MiB) confirm CUDA GPU offload (silent CPU fallback blocked). "
             "Last 50 log lines:",
             file=sys.stderr,
         )
         print(tail_file(LOG_FILE, 50), file=sys.stderr)
         return 1
 
-    gpu_after = detect_gpu()
     meta = {
         "pid": proc.pid,
         "base_url": f"http://{args.host}:{args.port}/v1",
@@ -310,7 +338,7 @@ def main() -> int:
     offload_str = (
         f"{offload['offloaded_layers']}/{offload['total_layers']} layers"
         if offload["offloaded_layers"] is not None
-        else "CUDA buffer active"
+        else f"CUDA active (+{vram_delta_mib} MiB VRAM)"
     )
     print(f"llama-server READY in {load_time_s}s (PID {proc.pid})")
     print(f"GPU Offload: {offload_str} | VRAM used: {gpu_after['memory_used_mib']} / {gpu_after['memory_total_mib']} MiB")

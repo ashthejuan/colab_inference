@@ -23,7 +23,7 @@ Reproducible Google Colab workflow to run a fast, GPU-accelerated OpenAI-compati
 2. Open `notebooks/colab_llama_server.ipynb` in Google Colab.
 3. Select a GPU runtime: `Runtime -> Change runtime type -> T4 / L4 / A100`.
 4. In **Cell 1**, set `REPO_URL` to your GitHub repo URL (defaults are already set for `bartowski/Qwen_Qwen3.5-9B-GGUF`, 128K context, and prompt caching).
-5. Run Cells **1 -> 5** in order. Cell 5 prints the local OpenAI base URL (`http://127.0.0.1:8080/v1`), model ID, TTFT, prefill/decode tok/s, and prompt cache hit verification.
+5. Run Cells **1 -> 5** in order. Cell 5 prints the local OpenAI base URL (`http://127.0.0.1:8000/v1`), model ID, TTFT, prefill/decode tok/s, and prompt cache hit verification.
 
 > **Gated models (e.g., Llama):** Add `HF_TOKEN` in Colab's **Secrets** sidebar (`🔑`); Cell 3 reads it automatically without printing it.
 

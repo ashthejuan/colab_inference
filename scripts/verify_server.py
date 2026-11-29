@@ -224,7 +224,7 @@ def check_prompt_cache(base_root: str, model: str) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify and benchmark local llama-server.")
     parser.add_argument("--host", default=os.environ.get("SERVER_HOST", "127.0.0.1"))
-    parser.add_argument("--port", type=int, default=int(os.environ.get("SERVER_PORT", "8080")))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("SERVER_PORT", "8000")))
     parser.add_argument("--alias", default=os.environ.get("MODEL_ALIAS", ""))
     parser.add_argument("--max-tokens", type=int, default=128)
     args = parser.parse_args()
@@ -266,10 +266,11 @@ def main() -> int:
 
     gpu = meta.get("gpu_after_load") or {}
     offload = meta.get("offload") or {}
+    vram_delta = offload.get("vram_delta_mib")
     offload_str = (
         f"{offload.get('offloaded_layers')}/{offload.get('total_layers')} layers"
         if offload.get("offloaded_layers") is not None
-        else "CUDA active"
+        else (f"CUDA active (+{vram_delta} MiB VRAM)" if vram_delta is not None else "CUDA active")
     )
 
     print("\n================ Session Summary ================")
