@@ -89,6 +89,11 @@ class TestStartServer(unittest.TestCase):
             start_tunnel.parse_tunnel_url(sample),
             "https://alpha-beta-gamma.trycloudflare.com",
         )
+        lhr_sample = "abc123.lhr.life tunneled with tls termination, https://abc123.lhr.life"
+        self.assertEqual(
+            start_tunnel.parse_tunnel_url(lhr_sample),
+            "https://abc123.lhr.life",
+        )
         self.assertIsNone(start_tunnel.parse_tunnel_url("connecting..."))
 
     def test_parse_gpu_offload_log(self) -> None:
