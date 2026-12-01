@@ -90,6 +90,7 @@ def build_server_command(
     batch_size: int = 2048,
     ubatch_size: int = 512,
     jinja: bool = True,
+    enable_thinking: bool = False,
     extra_args: str = "",
 ) -> list[str]:
     """Construct the llama-server CLI argument list."""
@@ -127,6 +128,8 @@ def build_server_command(
     ]
     if jinja:
         cmd.append("--jinja")
+    if not enable_thinking:
+        cmd.extend(["--chat-template-kwargs", json.dumps({"enable_thinking": False})])
     if extra_args.strip():
         cmd.extend(shlex.split(extra_args))
     return cmd
@@ -185,6 +188,12 @@ def main() -> int:
     parser.add_argument("--batch-size", type=int, default=int(os.environ.get("BATCH_SIZE", "2048")))
     parser.add_argument("--ubatch-size", type=int, default=int(os.environ.get("UBATCH_SIZE", "512")))
     parser.add_argument("--no-jinja", action="store_true", help="Disable --jinja chat templates.")
+    parser.add_argument(
+        "--enable-thinking",
+        action="store_true",
+        default=os.environ.get("ENABLE_THINKING", "0").lower() in ("1", "true", "yes"),
+        help="Enable reasoning/thinking tokens (off by default for faster interactive responses).",
+    )
     parser.add_argument("--extra-args", default=os.environ.get("EXTRA_ARGS", ""))
     parser.add_argument("--timeout", type=int, default=int(os.environ.get("STARTUP_TIMEOUT", "180")))
     parser.add_argument("--server-bin", default=os.environ.get("LLAMA_SERVER_BIN", "llama-server"))
@@ -242,8 +251,12 @@ def main() -> int:
         batch_size=args.batch_size,
         ubatch_size=args.ubatch_size,
         jinja=not args.no_jinja,
+        enable_thinking=args.enable_thinking,
         extra_args=args.extra_args,
     )
+
+    env = os.environ.copy()
+    env.setdefault("CUDA_CACHE_MAXSIZE", "2147483648")
 
     print("=== Starting llama-server ===")
     print("Command:", " ".join(shlex.quote(c) for c in cmd))
@@ -253,6 +266,7 @@ def main() -> int:
         t0 = time.monotonic()
         proc = subprocess.Popen(
             cmd,
+            env=env,
             stdin=subprocess.DEVNULL,
             stdout=log_fh,
             stderr=subprocess.STDOUT,

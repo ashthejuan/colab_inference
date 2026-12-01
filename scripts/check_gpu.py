@@ -31,9 +31,9 @@ def parse_nvidia_smi_csv(csv_output: str) -> dict[str, Any]:
     free_mib = int(float(mem_free))
     used_mib = int(float(mem_used))
 
-    # For >=128K context on 8-9B Q4_K_M models, T4 (16 GB) benefits from q4_0 KV cache;
-    # L4 (24 GB) and A100 (40/80 GB) fit q8_0 KV cache comfortably.
-    recommended_kv = "q4_0" if total_mib <= 17000 else "q8_0"
+    # Q8_0 KV cache avoids 4-bit dequant overhead on T4 (sm_75) and fits comfortably
+    # alongside 6-10B Q4_K_M models (e.g. Qwen3.5-9B uses only ~7.1 GiB at 128K on T4).
+    recommended_kv = "q8_0"
 
     return {
         "name": name,

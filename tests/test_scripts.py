@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import check_gpu  # noqa: E402
 import download_model  # noqa: E402
 import start_server  # noqa: E402
+import start_tunnel  # noqa: E402
 import verify_server  # noqa: E402
 
 
@@ -25,7 +26,7 @@ class TestCheckGpu(unittest.TestCase):
         self.assertEqual(info["cuda_arch"], "75")
         self.assertEqual(info["memory_total_mib"], 15360)
         self.assertEqual(info["memory_free_mib"], 15100)
-        self.assertEqual(info["recommended_kv_cache_type"], "q4_0")
+        self.assertEqual(info["recommended_kv_cache_type"], "q8_0")
 
     def test_parse_l4_and_a100(self) -> None:
         l4 = check_gpu.parse_nvidia_smi_csv("NVIDIA L4, 23034, 22800, 234, 8.9, 550.54.15\n")
@@ -80,6 +81,15 @@ class TestStartServer(unittest.TestCase):
         self.assertIn("-ctk", cmd)
         self.assertIn("-ctv", cmd)
         self.assertIn("--jinja", cmd)
+        self.assertIn("--chat-template-kwargs", cmd)
+
+    def test_parse_tunnel_url(self) -> None:
+        sample = "2026-12-01 INF |  https://alpha-beta-gamma.trycloudflare.com  |"
+        self.assertEqual(
+            start_tunnel.parse_tunnel_url(sample),
+            "https://alpha-beta-gamma.trycloudflare.com",
+        )
+        self.assertIsNone(start_tunnel.parse_tunnel_url("connecting..."))
 
     def test_parse_gpu_offload_log(self) -> None:
         log = (
